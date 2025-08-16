@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Caderno Inteligente – Pastas por QR (corrigido)</title>
+
+  <!-- Biblioteca principal (CDN). Se falhar, caímos em fallback de imagem QR. -->
+  <script id="qr-lib" src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js" defer></script>
+
+  <style>
+    :root { --muted:#666; --border:#d0d0d0; --hover:#e9e9e9; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, Arial, sans-serif; max-width: 920px; margin: 24px auto; padding: 0 16px; color:#222; }
+    header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+    h1 { margin:0; font-size: 22px; }
+    .pill { padding:6px 10px; border:1px solid var(--border); border-radius: 999px; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-start; }
+    .col { flex:1 1 320px; min-width: 280px; }
+    input[type="text"], textarea, input[type="file"] { width:100%; padding:10px; border:1px solid var(--border); border-radius:8px; }
+    textarea { min-height: 120px; }
+    button { padding:10px 14px; border:1px solid var(--border); border-radius:8px; cursor:pointer; }
+    button:hover { filter: brightness(0.98); }
+    ul { list-style:none; padding:0; }
+    li { border:1px solid var(--border); border-radius:10px; padding:10px; margin:8px 0; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .note { white-space: pre-wrap; }
+    .muted { color:var(--muted); font-size: 12px; }
+    .qr-box { border:1px dashed var(--border); border-radius:12px; padding:12px; min-width: 240px; min-height:240px; display:flex; align-items:center; justify-content:center; }
+    .tag { font-weight: 600; }
+    .err { border:1px solid #ffcaca; padding:8px 10px; border-radius:8px; color:#a40000; background-color:#fff7f7; }
+    .ok  { border:1px solid #cfe8cf; padding:8px 10px; border-radius:8px; color:#1d6b1d; background-color:#f4fbf4; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Caderno Inteligente</h1>
+      <div class="muted">Organize por pasta usando QR Code</div>
+    </div>
+    <div class="pill">Pasta atual: <span id="folderName" class="tag"></span></div>
+  </header>
+
+  <div class="row" style="margin-top:18px">
+    <div class="col">
+      <h2>Criar / Trocar de pasta</h2>
+      <div class="row">
+        <input id="newFolder" type="text" placeholder="Nome da pasta (ex.: Matematica)" />
+        <button id="goFolder" type="button">Ir para pasta</button>
+      </div>
+      <div class="muted" style="margin-top:6px">
+        Compartilhe o link desta página para abrir diretamente na pasta (<code>?f=NOME</code>).
+      </div>
+
+      <h2 style="margin-top:24px">Gerar QR desta pasta</h2>
+      <div class="row">
+        <button id="makeQR" type="button">Gerar QR</button>
+        <button id="downloadQR" type="button" disabled>Baixar PNG</button>
+      </div>
+      <div id="qrArea" class="qr-box" style="margin-top:12px"><span class="muted">Clique em “Gerar QR”.</span></div>
+      <div id="qrNotice" class="muted" style="margin-top:6px"></div>
+      <div id="qrError" class="err" style="margin-top:8px; display:none;"></div>
+    </div>
+
+    <div class="col">
+      <h2>Nova anotação</h2>
+      <input id="noteTitle" type="text" placeholder="Título (opcional)" />
+      <textarea id="noteText" placeholder="Escreva aqui..."></textarea>
+      <div class="row">
+        <input id="noteFile" type="file" multiple />
+        <button id="addNote" type="button">Adicionar</button>
+      </div>
+      <div class="muted" style="margin-top:6px">Os dados ficam salvos no seu navegador. Use Exportar para backup.</div>
+
+      <h2 style="margin-top:24px">Exportar / Importar</h2>
+      <div class="row">
+        <button id="exportBtn" type="button">Exportar JSON</button>
+        <input id="importFile" type="file" accept="application/json" />
+        <button id="importBtn" type="button">Importar</button>
+      </div>
+    </div>
+  </div>
+
+  <h2 style="margin-top:28px">Anotações da pasta</h2>
+  <ul id="list"></ul>
+
+  <script>
+    (function(){
+      // ===== 1) Utilidades e estado =====
+      const qs = new URLSearchParams(location.search);
+      function getFolder() { let f = qs.get('f') || ''; return f.trim() || 'Geral'; }
+      function setFolder(name) { const url = new URL(location.href); url.searchParams.set('f', name); location.href = url.toString(); }
+      function keyFor(folder) { return 'caderno:pasta:' + folder; }
+      function readFolder(folder) { try { return JSON.parse(localStorage.getItem(keyFor(folder)) || '[]'); } catch { return []; } }
+      function writeFolder(folder, data) { try { localStorage.setItem(keyFor(folder), JSON.stringify(data)); } catch(_) { alert('Seu navegador bloqueou o salvamento local. Tente fora do modo privado.'); } }
+      async function fileToDataURL(file) {
+        return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+      }
+
+      let folder = getFolder();
+      const folderNameEl = document.getElementById('folderName');
+      const listEl = document.getElementById('list');
+      const qrArea = document.getElementById('qrArea');
+      const qrErr = document.getElementById('qrError');
+      const qrNotice = document.getElementById('qrNotice');
+      const dlBtn = document.getElementById('downloadQR');
+      folderNameEl.textContent = folder;
+
+      // ===== 2) Render de anotações =====
+      function render() {
+        const data = readFolder(folder);
+        listEl.innerHTML = '';
+        if (!data.length) {
+          listEl.innerHTML = '<li><span class="muted">Sem anotações ainda.</span></li>';
+          return;
+        }
+        data.forEach((note, idx) => {
+          const li = document.createElement('li');
+          const left = document.createElement('div'); left.style.flex = '1';
+          const title = document.createElement('div'); title.style.fontWeight = '600'; title.textContent = note.title || 'Sem título';
+          const meta = document.createElement('div'); meta.className = 'muted'; const dt = note.createdAt ? new Date(note.createdAt) : new Date(); meta.textContent = dt.toLocaleString();
+          left.appendChild(title); left.appendChild(meta);
+          if (note.text) { const body = document.createElement('div'); body.className = 'note'; body.textContent = note.text; body.style.marginTop = '6px'; left.appendChild(body); }
+          if (note.files && note.files.length) {
+            const files = document.createElement('div'); files.style.marginTop = '8px';
+            note.files.forEach((f, i) => { const a = document.createElement('a'); a.href = f.dataUrl; a.download = f.name || ('anexo-' + (i+1)); a.textContent = `Anexo ${i+1} – ${f.name || ''}`.trim(); a.style.display = 'inline-block'; a.style.marginRight = '8px'; files.appendChild(a); });
+            left.appendChild(files);
+          }
+          const right = document.createElement('div');
+          const del = document.createElement('button'); del.textContent = 'Excluir'; del.onclick = () => { const d = readFolder(folder); d.splice(idx, 1); writeFolder(folder, d); render(); };
+          right.appendChild(del);
+          li.appendChild(left); li.appendChild(right); listEl.appendChild(li);
+        });
+      }
+      render();
+
+      // ===== 3) Ações de pasta e notas =====
+      document.getElementById('goFolder').onclick = () => {
+        const name = (document.getElementById('newFolder').value || '').trim();
+        if (!name) { alert('Digite o nome da pasta.'); return; }
+        setFolder(name);
+      };
+      document.getElementById('addNote').onclick = async () => {
+        const title = document.getElementById('noteTitle').value.trim();
+        const text = document.getElementById('noteText').value.trim();
+        const inputFiles = document.getElementById('noteFile').files;
+        const files = [];
+        for (const f of inputFiles) {
+          try { files.push({ name: f.name, type: f.type, size: f.size, dataUrl: await fileToDataURL(f) }); }
+          catch(e){ alert('Falha ao ler arquivo: ' + e.message); }
+        }
+        const data = readFolder(folder);
+        data.unshift({ id: (crypto.randomUUID ? crypto.randomUUID() : ('id-' + Date.now())), title, text, files, createdAt: Date.now() });
+        writeFolder(folder, data);
+        document.getElementById('noteTitle').value = '';
+        document.getElementById('noteText').value = '';
+        document.getElementById('noteFile').value = '';
+        render();
+      };
+      document.getElementById('exportBtn').onclick = () => {
+        const blob = new Blob([JSON.stringify(readFolder(folder), null, 2)], { type: 'application/json' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `pasta_${folder}.json`; a.click(); URL.revokeObjectURL(a.href);
+      };
+      document.getElementById('importBtn').onclick = async () => {
+        const f = document.getElementById('importFile').files[0];
+        if (!f) { alert('Selecione um arquivo JSON.'); return; }
+        try { const text = await f.text(); const json = JSON.parse(text); if (!Array.isArray(json)) throw new Error('Formato inválido'); writeFolder(folder, json); render(); alert('Importado com sucesso!'); }
+        catch (e) { alert('Falha ao importar: ' + e.message); }
+      };
+
+      // ===== 4) QR Code com fallback =====
+      function useCdnLib() {
+        return (window.QRCode && typeof window.QRCode.toCanvas === 'function');
+      }
+      function clearQR() { qrArea.innerHTML = ''; qrErr.style.display = 'none'; qrNotice.textContent = ''; dlBtn.disabled = true; }
+
+      document.getElementById('makeQR').onclick = async () => {
+        clearQR();
+        const url = new URL(location.href); url.searchParams.set('f', folder);
+        const text = url.toString();
+
+        // 4a) Caminho principal: biblioteca do CDN
+        if (useCdnLib()) {
+          try {
+            const canvas = await window.QRCode.toCanvas(text, { margin: 1, width: 220 });
+            qrArea.appendChild(canvas);
+            dlBtn.disabled = false;
+            dlBtn.onclick = () => { const a = document.createElement('a'); a.href = canvas.toDataURL('image/png'); a.download = `QR_${folder}.png`; a.click(); };
+            qrNotice.textContent = 'QR gerado localmente. Se preferir, faça uma captura de tela ou baixe o PNG.';
+            return;
+          } catch (err) {
+            // segue para fallback por imagem
+          }
+        }
+
+        // 4b) Fallback: usar serviço de imagem de QR (requer internet)
+        try {
+          const img = new Image();
+          img.alt = 'QR Code';
+          img.width = 220; img.height = 220;
+          img.referrerPolicy = 'no-referrer';
+          img.onload = () => {
+            qrArea.appendChild(img);
+            dlBtn.disabled = false;
+            dlBtn.onclick = () => { const a = document.createElement('a'); a.href = img.src; a.download = `QR_${folder}.png`; a.click(); };
+            qrNotice.textContent = 'QR gerado via serviço externo. Caso o download não funcione, toque e segure a imagem para salvar.';
+          };
+          img.onerror = () => { throw new Error('Falha ao carregar o QR remoto.'); };
+          img.src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(text);
+        } catch (err) {
+          qrErr.textContent = 'Não foi possível gerar o QR automaticamente. Copie este link e gere o QR em outro site: ' + text;
+          qrErr.style.display = 'block';
+        }
+      };
+    })();
+  </script>
+</body>
+</html>
